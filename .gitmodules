@@ -1,8 +1,8 @@
 [submodule "vcpkg"]
 	path = vcpkg
 	url = ../vcpkg.git
-	branch = mixxx/ios-qt6
+	branch = mixxx/ios-2.7
 [submodule "mixxx"]
 	path = mixxx
 	url = ../mixxx.git
-	branch = ios
+	branch = ios-2.7
