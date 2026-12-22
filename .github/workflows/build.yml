@@ -23,10 +23,13 @@ jobs:
       matrix:
         include:
         - name: iOS (arm64)
-          os: macos-26
+          # There are hardly any free runners with Apple silicon, those with Intel
+          # start right away. Xcode builds for iOS on either.
+          os: macos-15-intel
           suffix: ''
           triplet: arm64-ios-release
-          host_triplet: arm64-osx-release
+          host_triplet: x64-osx-release
+          developer_dir: /Applications/Xcode_26.3.app
           ccache_path: ~/Library/Caches/ccache
           cmake_args: >-
             -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED="NO"
@@ -124,6 +127,9 @@ jobs:
     - name: Set up Linux build environment
       if: runner.os == 'Linux'
       run: ${{ env.SCRIPTS_ROOT }}/install-ubuntu-deps
+    - name: Select Xcode
+      if: matrix.developer_dir
+      run: echo "DEVELOPER_DIR=${{ matrix.developer_dir }}" >> "$GITHUB_ENV"
     - name: Set up macOS build environment
       if: runner.os == 'macOS'
       run: |
