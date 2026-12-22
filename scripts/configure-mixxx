@@ -48,6 +48,8 @@ def main():
         '-G', generator,
         '-B', str(mixxx_root / 'build'),
         '-D', f'CMAKE_BUILD_TYPE={build_type}',
+        # On macOS, Mixxx wants its prebuilt dependencies if this is only in the environment
+        '-D', f'MIXXX_VCPKG_ROOT={vcpkg_root}',
         *([
             '-D', 'QTKEYCHAIN=OFF',
             '-D', 'BATTERY=OFF',
