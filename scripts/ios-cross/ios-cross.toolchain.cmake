@@ -25,6 +25,9 @@ if(NOT CMAKE_OSX_SYSROOT)
     set(CMAKE_OSX_SYSROOT "${_ios_cross_sdk}" CACHE PATH "")
 endif()
 
+# Qt asks Xcode for its version otherwise
+set(QT_NO_XCODE_MIN_VERSION_CHECK ON)
+
 if(DEFINED ENV{VCPKG_ROOT})
     include("$ENV{VCPKG_ROOT}/scripts/toolchains/ios.cmake")
 else()
