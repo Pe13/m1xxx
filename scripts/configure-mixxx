@@ -58,6 +58,10 @@ def main():
             '-D', 'CMAKE_OSX_DEPLOYMENT_TARGET=16.0',
         ] if ios else []),
         *([
+            '-D', 'CMAKE_SYSTEM_NAME=iOS',
+            '-D', 'VCPKG_TARGET_ARCHITECTURE=arm64',
+            # Would run the clang-scan-deps of the host, Mixxx has no modules
+            '-D', 'CMAKE_CXX_SCAN_FOR_MODULES=OFF',
             '-D', f'VCPKG_CHAINLOAD_TOOLCHAIN_FILE={TOOLCHAIN_FILE}',
         ] if ios_cross else []),
         *extra_cmake_args,
