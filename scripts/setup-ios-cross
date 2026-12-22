@@ -1,7 +1,8 @@
 #!/bin/bash
 # Sets up .ios-cross, the toolchain that lets a host without Xcode (e.g. Linux)
-# build for iOS: an iPhoneOS SDK and wrappers around an existing clang and an
-# existing cctools-port. Nothing outside of .ios-cross is written.
+# build for iOS: an iPhoneOS SDK and wrappers around a clang and a cctools-port.
+# setup-linux-host installs those and then runs this script. Nothing outside of
+# .ios-cross is written.
 #
 # The scripts use .ios-cross on every host other than macOS. Rerun this script to
 # switch to another SDK or compiler.
@@ -15,23 +16,36 @@ DEPLOYMENT_TARGET=16.0
 
 usage() {
   cat <<EOF
-Usage: $0 --clang <path> --cctools <prefix> [--sdk <path>]
+Usage: $0 [--clang <path>] [--cctools <prefix>] [--sdk <path>]
 
   --clang    A clang with llvm-ar next to it and Apple's compiler-rt for iOS (libclang_rt.ios.a) in its
              resource directory, e.g. from a swift.org toolchain.
-             Default: \$IOS_CROSS_CLANG
+             Default: \$IOS_CROSS_CLANG, or the one from setup-linux-host
   --cctools  The path and prefix of the cctools-port tools, for example
              /opt/cctools/bin/aarch64-apple-darwin- for .../aarch64-apple-darwin-ld.
-             Default: \$IOS_CROSS_CCTOOLS
+             Default: \$IOS_CROSS_CCTOOLS, or the ones from setup-linux-host
   --sdk      An iPhoneOS.sdk. Default: iOS $SDK_VERSION is downloaded.
+
+  --sdk-only   Only set up the SDK
+  --check-sdk  Only report whether there is an SDK
 EOF
   exit 1
 }
 
-clang=$IOS_CROSS_CLANG
-cctools=$IOS_CROSS_CCTOOLS
+root=$PWD/.ios-cross
+clang=${IOS_CROSS_CLANG:-$root/clang/bin/clang}
+cctools=${IOS_CROSS_CCTOOLS:-$root/cctools/bin/aarch64-apple-darwin-}
 sdk=
+sdk_only=
 while [ $# -gt 0 ]; do
+  case "$1" in
+    --sdk-only) sdk_only=1; shift; continue ;;
+    --check-sdk)
+      [ -f "$root/iPhoneOS.sdk/SDKSettings.json" ] || { echo "not installed"; exit 1; }
+      basename "$(readlink -f "$root/iPhoneOS.sdk")"
+      exit
+      ;;
+  esac
   [ $# -ge 2 ] || usage
   case "$1" in
     --clang) clang=$2 ;;
@@ -41,11 +55,11 @@ while [ $# -gt 0 ]; do
   esac
   shift 2
 done
-[ -n "$clang" ] && [ -n "$cctools" ] || usage
-[ -x "$clang" ] || { echo "No such compiler: $clang" >&2; exit 1; }
-[ -x "${cctools}ld" ] || { echo "No such linker: ${cctools}ld" >&2; exit 1; }
+if [ -z "$sdk_only" ]; then
+  [ -x "$clang" ] || { echo "No such compiler: $clang (run scripts/setup-linux-host to get one)" >&2; exit 1; }
+  [ -x "${cctools}ld" ] || { echo "No such linker: ${cctools}ld (run scripts/setup-linux-host to get one)" >&2; exit 1; }
+fi
 
-root=$PWD/.ios-cross
 mkdir -p "$root/bin"
 
 if [ -z "$sdk" ]; then
@@ -62,7 +76,14 @@ if [ -z "$sdk" ]; then
   fi
 fi
 [ -f "$sdk/SDKSettings.json" ] || { echo "Not an SDK: $sdk" >&2; exit 1; }
-ln -sfn "$(readlink -f "$sdk")" "$root/iPhoneOS.sdk"
+sdk=$(readlink -f "$sdk")
+# ld64 takes the SDK version from the last number in the path, wherever that is
+[[ $(basename "$sdk") =~ [0-9]+\.[0-9]+ ]] || {
+  echo "The SDK must have its version in its name, like iPhoneOS$SDK_VERSION.sdk: $sdk" >&2
+  exit 1
+}
+ln -sfn "$sdk" "$root/iPhoneOS.sdk"
+[ -z "$sdk_only" ] || exit 0
 
 echo "==> Creating the tools in $root/bin..."
 for tool in codesign_allocate install_name_tool ld libtool lipo nm otool strip; do
@@ -82,7 +103,7 @@ done
 for tool in clang clang++; do
   cat > "$root/bin/$tool" <<EOF
 #!/bin/sh
-exec "$clang_dir/$tool" -target arm64-apple-ios$DEPLOYMENT_TARGET -isysroot "$root/iPhoneOS.sdk" \\
+exec "$clang_dir/$tool" -target arm64-apple-ios$DEPLOYMENT_TARGET -isysroot "$sdk" \\
   --ld-path="$root/bin/ld" -Wno-unused-command-line-argument "\$@"
 EOF
   chmod +x "$root/bin/$tool"

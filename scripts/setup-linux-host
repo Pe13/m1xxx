@@ -1,0 +1,324 @@
+#!/bin/bash
+# Sets up a Linux machine to build Mixxx for iOS. Safe to run again: it installs
+# what is missing and leaves the rest alone.
+#
+#   scripts/setup-linux-host                 set everything up
+#   scripts/setup-linux-host --check         only report, exit 1 if something is missing
+#
+#   --yes           don't ask before running the package manager
+#   --no-packages   never run the package manager, only print the command
+#
+# Distro packages are known for Arch, Debian/Ubuntu and Fedora and their
+# derivatives. Everything else goes to .ios-cross in this repository, at pinned
+# versions:
+#
+#   clang     from a swift.org toolchain, i.e. Apple's fork of it. Only the compiler
+#             is kept, together with the part of Apple's runtime library that is
+#             needed (for @available), which is built from source.
+#   cctools   Apple's linker and other tools for Mach-O files, built from source.
+#   SDK       the iPhoneOS SDK, see setup-ios-cross.
+#
+# To update a tool, change its pins here and delete its directory in .ios-cross.
+
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ROOT=$PWD/.ios-cross
+JOBS=$(nproc)
+
+# --- Pins ----------------------------------------------------------------------
+
+SWIFT_VERSION=6.4.3
+CLANG_MAJOR=21
+# The build for RHEL 9, since it needs the oldest glibc (2.34)
+SWIFT_DISTRO=ubi9
+SWIFT_SHA256_x86_64=26ff8b0835c260ad161bdb9f8cd4aab3e50682a2d67666fac6a24003737901d1
+SWIFT_SHA256_aarch64=49b07ec01f262f6f981cb8efd24dfa2fdb972746cdfa4edb8ebd9d4e4ec4b780
+# The commit of the tag swift-$SWIFT_VERSION-RELEASE
+LLVM_COMMIT=fb5f84d903a3b4e7aea15cd5666598a46f56c833
+OS_VERSION_CHECK_SHA256=37accdfb259f9228c1e5049e8bc3dcc2c996fa17c7fda542eed977237af71a9e
+
+CCTOOLS_COMMIT=19383894833e22f5c41c82cacbcf2e9f5aac93da
+LIBDISPATCH_COMMIT=75d416fbffb9ef05e94559d193917ffb007c6f0d
+LIBTAPI_COMMIT=46e03a916a8f9707c04434088626a1c0d60c29c8
+
+# --- Distro packages: Arch | Debian, Ubuntu | Fedora -----------------------------
+
+PACKAGES='
+base-devel        | build-essential             | gcc gcc-c++ make patch
+git               | git                         | git
+curl              | curl ca-certificates        | curl
+tar               | tar                         | tar
+gzip              | gzip                        | gzip
+xz                | xz-utils                    | xz
+zip               | zip                         | zip
+unzip             | unzip                       | unzip
+diffutils         | diffutils                   | diffutils
+which             | debianutils                 | which
+file              | file                        | file
+perl              | perl                        | perl
+python            | python3 python3-venv        | python3
+cmake             | cmake                       | cmake
+ninja             | ninja-build                 | ninja-build
+ccache            | ccache                      | ccache
+pkgconf           | pkg-config                  | pkgconf-pkg-config
+autoconf          | autoconf                    | autoconf
+autoconf-archive  | autoconf-archive            | autoconf-archive
+automake          | automake                    | automake
+libtool           | libtool                     | libtool
+bison             | bison                       | bison
+flex              | flex                        | flex
+gperf             | gperf                       | gperf
+nasm              | nasm                        | nasm
+linux-api-headers | linux-libc-dev              | kernel-headers
+util-linux-libs   | uuid-dev                    | libuuid-devel
+zlib              | zlib1g-dev                  | zlib-devel
+'
+
+# --- Helpers ---------------------------------------------------------------------
+
+step() { printf '\n==> %s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+download() { # url sha256 file
+  curl -fL --retry 3 --progress-bar -o "$3.part" "$1"
+  echo "$2  $3.part" | sha256sum -c --quiet - || die "$1 has the wrong checksum"
+  mv "$3.part" "$3"
+}
+
+checkout() { # url commit directory
+  git init -q "$3"
+  git -C "$3" fetch -q --depth 1 "$1" "$2"
+  git -C "$3" -c advice.detachedHead=false checkout -q FETCH_HEAD
+}
+
+logged() { # log command...
+  local log=$1
+  shift
+  "$@" >>"$log" 2>&1 || {
+    tail -n 25 "$log" >&2
+    die "that failed, the complete log is $log"
+  }
+}
+
+detect_distro() {
+  local ids=''
+  [ ! -r /etc/os-release ] || ids=$(. /etc/os-release && echo "${ID:-} ${ID_LIKE:-}")
+  case " $ids " in
+    *" arch "*) DISTRO=arch COLUMN=1 INSTALL=(pacman -S --needed) YES=(--noconfirm) ;;
+    *" debian "* | *" ubuntu "*) DISTRO=debian COLUMN=2 INSTALL=(apt-get install) YES=(-y) ;;
+    *" fedora "*) DISTRO=fedora COLUMN=3 INSTALL=(dnf install) YES=(-y) ;;
+    *) DISTRO=unknown COLUMN=2 ;;
+  esac
+}
+
+package_names() {
+  awk -F'|' -v column="$COLUMN" 'NF {print $column}' <<<"$PACKAGES" | xargs -n1
+}
+
+missing_packages() {
+  local package
+  case $DISTRO in
+    # Prints the missing ones and fails if there are any
+    arch) package_names | xargs pacman -T || true ;;
+    debian)
+      for package in $(package_names); do
+        dpkg-query -W -f '${db:Status-Status}\n' "$package" 2>/dev/null | grep -qx installed || echo "$package"
+      done
+      ;;
+    fedora)
+      for package in $(package_names); do
+        rpm -q --whatprovides "$package" >/dev/null 2>&1 || echo "$package"
+      done
+      ;;
+  esac
+}
+
+install_packages() {
+  local missing command answer
+  if [ $DISTRO = unknown ]; then
+    echo "This distro is not known, please make sure that it has what Debian calls:"
+    package_names | xargs echo " "
+    return
+  fi
+  mapfile -t missing < <(missing_packages)
+  if [ ${#missing[@]} = 0 ]; then
+    echo "Distro packages: all installed"
+    return
+  fi
+  command=("${INSTALL[@]}")
+  [ $assume_yes = 0 ] || command+=("${YES[@]}")
+  command+=("${missing[@]}")
+  [ "$(id -u)" = 0 ] || command=(sudo "${command[@]}")
+  step "${#missing[@]} distro packages are missing"
+  echo "  ${command[*]}"
+  [ $no_packages = 0 ] || return 0
+  if [ $assume_yes = 0 ]; then
+    [ -t 0 ] || die "please run that command yourself or pass --yes"
+    read -rp "Run it now? [y/N] " answer
+    [[ $answer == [yY]* ]] || die "please install the packages first"
+  fi
+  "${command[@]}"
+  hash -r
+}
+
+# --- Tools: check_* reports what is there and fails if it is not usable ------------
+
+check_clang() {
+  [ -f "$ROOT/clang/.version" ] || { echo "not installed"; return 1; }
+  [ "$(cat "$ROOT/clang/.version")" = "$SWIFT_VERSION" ] || { echo "not from Swift $SWIFT_VERSION"; return 1; }
+  "$ROOT/clang/bin/clang" --version 2>&1 | head -n 1
+  "$ROOT/clang/bin/clang" --version >/dev/null 2>&1
+}
+
+install_clang() {
+  local arch suffix sha name base work resources
+  arch=$(uname -m)
+  case $arch in
+    x86_64) suffix= ;;
+    aarch64) suffix=-aarch64 ;;
+    *) die "swift.org has no toolchain for $arch" ;;
+  esac
+  sha=SWIFT_SHA256_$arch
+  name=swift-$SWIFT_VERSION-RELEASE-$SWIFT_DISTRO$suffix
+  base=https://download.swift.org/swift-$SWIFT_VERSION-release/$SWIFT_DISTRO$suffix/swift-$SWIFT_VERSION-RELEASE
+  work=$ROOT/tmp/clang
+  resources=$work/clang/lib/clang/$CLANG_MAJOR
+  mkdir -p "$work/clang/bin" "$resources/lib/darwin"
+
+  echo "Downloading Swift $SWIFT_VERSION (1.1 GB), of which about 250 MB are kept..."
+  download "$base/$name.tar.gz" "${!sha}" "$work/swift.tar.gz"
+  tar -xzf "$work/swift.tar.gz" -C "$work" --no-same-owner \
+    "$name/usr/bin/clang-$CLANG_MAJOR" "$name/usr/bin/llvm-ar" \
+    "$name/usr/lib/clang/$CLANG_MAJOR/include" "$name/usr/share/swift/LICENSE.txt"
+  rm "$work/swift.tar.gz"
+  mv "$work/$name/usr/bin/clang-$CLANG_MAJOR" "$work/clang/bin/clang"
+  mv "$work/$name/usr/bin/llvm-ar" "$work/$name/usr/share/swift/LICENSE.txt" "$work/clang/bin/"
+  mv "$work/$name/usr/lib/clang/$CLANG_MAJOR/include" "$resources/"
+  mv "$work/clang/bin/LICENSE.txt" "$work/clang/"
+  ln -s clang "$work/clang/bin/clang++"
+  ln -s llvm-ar "$work/clang/bin/llvm-ranlib"
+
+  # Apple's builds of clang come with libclang_rt.ios.a, but swift.org only has it
+  # in the package for macOS. All that our code needs from it is this file.
+  download "https://raw.githubusercontent.com/swiftlang/llvm-project/$LLVM_COMMIT/compiler-rt/lib/builtins/os_version_check.c" \
+    $OS_VERSION_CHECK_SHA256 "$work/os_version_check.c"
+  "$work/clang/bin/clang" -target arm64-apple-ios12.0 -isysroot "$ROOT/iPhoneOS.sdk" \
+    -O2 -fPIC -fvisibility=hidden -c "$work/os_version_check.c" -o "$work/os_version_check.o"
+  "$work/clang/bin/llvm-ar" rcs "$resources/lib/darwin/libclang_rt.ios.a" "$work/os_version_check.o"
+
+  echo $SWIFT_VERSION >"$work/clang/.version"
+  rm -rf "$ROOT/clang"
+  mv "$work/clang" "$ROOT/clang"
+}
+
+check_cctools() {
+  local ld=$ROOT/cctools/bin/aarch64-apple-darwin-ld version
+  [ -f "$ROOT/cctools/.version" ] || { echo "not installed"; return 1; }
+  [ "$(cat "$ROOT/cctools/.version")" = $CCTOOLS_COMMIT ] || { echo "another version"; return 1; }
+  version=$("$ld" -v 2>&1) || true
+  grep -o -m1 'ld64-.*' <<<"$version" || { echo "the linker does not run: $version"; return 1; }
+}
+
+install_cctools() {
+  local work=$ROOT/tmp/cctools prefix=$ROOT/cctools log=$ROOT/cctools-build.log
+  rm -rf "$prefix"
+  mkdir -p "$work/build"
+  : >"$log"
+  # cctools only compiles with clang
+  export CC=$ROOT/clang/bin/clang CXX=$ROOT/clang/bin/clang++
+  unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
+
+  echo "Building it takes several minutes, the log is $log"
+  echo "- libdispatch"
+  checkout https://github.com/tpoechtrager/apple-libdispatch $LIBDISPATCH_COMMIT "$work/libdispatch"
+  logged "$log" cmake -S "$work/libdispatch" -B "$work/libdispatch/build" \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib
+  logged "$log" cmake --build "$work/libdispatch/build" --target install -j "$JOBS"
+
+  echo "- libtapi"
+  checkout https://github.com/tpoechtrager/apple-libtapi $LIBTAPI_COMMIT "$work/libtapi"
+  INSTALLPREFIX=$prefix JOBS=$JOBS logged "$log" "$work/libtapi/build.sh"
+  INSTALLPREFIX=$prefix JOBS=$JOBS logged "$log" "$work/libtapi/install.sh"
+
+  echo "- cctools"
+  checkout https://github.com/tpoechtrager/cctools-port $CCTOOLS_COMMIT "$work/cctools-port"
+  (
+    cd "$work/build"
+    logged "$log" "$work/cctools-port/cctools/configure" --target=aarch64-apple-darwin --prefix="$prefix" \
+      --with-libtapi="$prefix" --with-libdispatch="$prefix" --with-libblocksruntime="$prefix"
+    logged "$log" make -j "$JOBS"
+    logged "$log" make install
+  )
+  echo $CCTOOLS_COMMIT >"$prefix/.version"
+}
+
+check_sdk() {
+  scripts/setup-ios-cross --check-sdk
+}
+
+install_sdk() {
+  scripts/setup-ios-cross --sdk-only
+}
+
+# --- Main --------------------------------------------------------------------------
+
+check=0 assume_yes=0 no_packages=0
+for argument in "$@"; do
+  case $argument in
+    --check) check=1 ;;
+    --yes | -y) assume_yes=1 ;;
+    --no-packages) no_packages=1 ;;
+    -h | --help)
+      sed -n '2,/^$/s/^# \{0,1\}//p' "$0"
+      exit
+      ;;
+    *) die "unknown option $argument, see --help" ;;
+  esac
+done
+[ "$(uname -s)" = Linux ] || die "this script is for Linux, on macOS Xcode is all that is needed"
+detect_distro
+
+# clang needs the SDK, and cctools needs clang
+tools=(sdk clang cctools)
+
+if [ $check = 1 ]; then
+  status=0
+  mapfile -t missing < <(missing_packages)
+  if [ $DISTRO = unknown ]; then
+    echo "unknown  distro packages"
+  elif [ ${#missing[@]} = 0 ]; then
+    echo "ok       distro packages"
+  else
+    echo "MISSING  distro packages: ${missing[*]}"
+    status=1
+  fi
+  for tool in "${tools[@]}"; do
+    if output=$("check_$tool" 2>&1); then
+      echo "ok       $tool: $output"
+    else
+      echo "MISSING  $tool: $output"
+      status=1
+    fi
+  done
+  exit $status
+fi
+
+install_packages
+mkdir -p "$ROOT"
+trap 'rm -rf "$ROOT/tmp"' EXIT
+for tool in "${tools[@]}"; do
+  if output=$("check_$tool" 2>&1); then
+    echo "$tool: $output"
+    continue
+  fi
+  step "Installing $tool"
+  rm -rf "$ROOT/tmp"
+  mkdir -p "$ROOT/tmp"
+  "install_$tool"
+  output=$("check_$tool" 2>&1) || die "$tool does not work: $output"
+  echo "$tool: $output"
+done
+
+step "Creating the toolchain"
+scripts/setup-ios-cross

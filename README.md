@@ -91,17 +91,19 @@ This creates an unsigned `build/Mixxx.ipa`.
 
 ### On Linux
 
-Without Xcode you need
-
-- a clang that comes with Apple's `libclang_rt.ios.a`, for example from a [swift.org](https://www.swift.org/install/) toolchain, with the iOS libraries of its macOS package
-- [cctools-port](https://github.com/tpoechtrager/cctools-port) for the linker and the other Mach-O tools
-
-Point `setup-ios-cross` at them. It downloads an iOS SDK and creates the toolchain in `.ios-cross`, which the other scripts then use:
+Make sure the submodules are checked out and set up the machine by running:
 
 ```sh
-scripts/setup-ios-cross \
-  --clang /path/to/swift/usr/bin/clang \
-  --cctools /path/to/cctools/bin/aarch64-apple-darwin-
+scripts/setup-linux-host
+```
+
+This installs the required packages of your distro (Arch, Debian/Ubuntu, Fedora or a derivative) after asking, and sets up a toolchain in `.ios-cross`: an iOS SDK, Apple's clang from a [swift.org](https://www.swift.org/install/) toolchain and [cctools-port](https://github.com/tpoechtrager/cctools-port) for the linker. It downloads about 1.5 GB and needs an x86_64 or (untested) aarch64 machine with glibc 2.34 or later. Pass `--check` to only see what is missing.
+
+To use another compiler, linker or SDK, run `scripts/setup-ios-cross` with `--clang`, `--cctools` or `--sdk` instead.
+
+Then build Mixxx and package it as an unsigned `build/Mixxx.ipa` by running:
+
+```sh
 scripts/bootstrap-vcpkg
 scripts/install-vcpkg-deps --host x64-linux-release --target arm64-ios-release
 scripts/configure-mixxx --target arm64-ios-release
