@@ -17,6 +17,27 @@ if [ -z "$app" ]; then
   exit 1
 fi
 
+# Without these it can't be installed or does not use the whole screen
+python3 - "$app/Info.plist" <<'EOF'
+import plistlib
+import sys
+
+with open(sys.argv[1], 'rb') as file:
+    info = plistlib.load(file)
+missing = [key for key in ('CFBundleIdentifier', 'CFBundleVersion', 'CFBundleShortVersionString', 'MinimumOSVersion') if not info.get(key)]
+if missing:
+    sys.exit(f"{sys.argv[1]} lacks {', '.join(missing)}")
+if sorted(info.get('UIDeviceFamily', [])) != [1, 2]:
+    sys.exit(f'{sys.argv[1]} is not for both iPhone and iPad')
+if not (info.get('UILaunchStoryboardName') or 'UILaunchScreen' in info):
+    sys.exit(f'{sys.argv[1]} has no launch screen')
+EOF
+storyboard=$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb")).get("UILaunchStoryboardName", ""))' "$app/Info.plist")
+if [ -n "$storyboard" ] && [ ! -e "$app/$storyboard.storyboardc" ]; then
+  echo "$app lacks its launch screen, $storyboard.storyboardc" >&2
+  exit 1
+fi
+
 mkdir -p build
 staging=$(mktemp -d build/ipa.XXXXXX)
 trap 'rm -rf "$staging"' EXIT
