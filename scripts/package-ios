@@ -38,6 +38,11 @@ if [ -n "$storyboard" ] && [ ! -e "$app/$storyboard.storyboardc" ]; then
   exit 1
 fi
 
+if ! ls "$app"/skins/*/skin.xml >/dev/null 2>&1 || ! ls "$app"/controllers/*.xml >/dev/null 2>&1; then
+  echo "$app lacks its resources" >&2
+  exit 1
+fi
+
 mkdir -p build
 staging=$(mktemp -d build/ipa.XXXXXX)
 trap 'rm -rf "$staging"' EXIT
