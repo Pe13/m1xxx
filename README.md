@@ -63,20 +63,16 @@ scripts/build-mixxx
 
 ## Building for iOS (WIP)
 
-> **Note:** These instructions are not fully tested yet and may still cause build failures.
+The app requires iOS 16 or later. It uses public APIs only, so USB HID controllers, the keychain and the experimental QML interface are not supported. MIDI controllers are.
 
-To build for iOS, install the system dependencies as above, make sure the submodules are checked out and install the dependencies by running:
+### On macOS
+
+Install the system dependencies as above, make sure the submodules are checked out and install the dependencies by running:
 
 ```sh
 scripts/bootstrap-vcpkg
 scripts/install-vcpkg-deps --target arm64-ios-release
 ```
-
-> [!TIP]
-> You can also (experimentally) build with Qt 5 using
-> ```sh
-> scripts/install-vcpkg-deps --qt5 --target arm64-ios-release
-> ```
 
 To configure Mixxx, run:
 
@@ -84,10 +80,37 @@ To configure Mixxx, run:
 scripts/configure-mixxx --target arm64-ios-release
 ```
 
-> [!TIP]
-> To (experimentally) build with Qt 5, set `--qt5`
+The Xcode project at `mixxx/build/mixxx.xcodeproj` should then contain an iOS target for Mixxx, where you can choose your signing team. To build without signing instead, pass `-- -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO` to `configure-mixxx` and run:
 
-The Xcode project at `build/mixxx.xcodeproj` should then contain an iOS target for Mixxx.
+```sh
+scripts/build-mixxx
+scripts/package-ios
+```
+
+This creates an unsigned `build/Mixxx.ipa`.
+
+### On Linux
+
+Without Xcode you need
+
+- a clang that comes with Apple's `libclang_rt.ios.a`, for example from a [swift.org](https://www.swift.org/install/) toolchain, with the iOS libraries of its macOS package
+- [cctools-port](https://github.com/tpoechtrager/cctools-port) for the linker and the other Mach-O tools
+
+Point `setup-ios-cross` at them. It downloads an iOS SDK and creates the toolchain in `.ios-cross`, which the other scripts then use:
+
+```sh
+scripts/setup-ios-cross \
+  --clang /path/to/swift/usr/bin/clang \
+  --cctools /path/to/cctools/bin/aarch64-apple-darwin-
+scripts/bootstrap-vcpkg
+scripts/install-vcpkg-deps --host x64-linux-release --target arm64-ios-release
+scripts/configure-mixxx --target arm64-ios-release
+scripts/build-mixxx
+scripts/package-ios
+```
+
+> [!NOTE]
+> Submit to the App Store with a build from Xcode: the asset catalog with the app icons and the launch storyboard can only be compiled there. The IPA from Linux has a plain icon file and is meant for development.
 
 ## Credits
 

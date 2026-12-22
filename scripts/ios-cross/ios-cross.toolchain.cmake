@@ -1,6 +1,7 @@
 # CMake toolchain for building for iOS on a host without Xcode. It names the tools
 # that scripts/setup-ios-cross created and leaves the rest to vcpkg's own iOS
-# toolchain, which is what a build on macOS uses.
+# toolchain, which is what a build on macOS uses. Tools that build systems look up in
+# the PATH, such as xcrun, are in shims.
 
 get_filename_component(_ios_cross_repo "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 set(_ios_cross_root "${_ios_cross_repo}/.ios-cross")
