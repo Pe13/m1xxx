@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 
+from helpers.ios_cross import ios_cross_env, is_ios_cross
 from helpers.triplet import platform_triplet
 
 from pathlib import Path
@@ -21,8 +22,8 @@ def main():
     parser.add_argument('--dry-run', action='store_true', help='Do not actually build/install.')
     parser.add_argument('--skip-host-packages', action='store_true', help='Skip host-only packages built when crosscompiling.')
     parser.add_argument('--clean-after-build', action='store_true', help='Clean up buildtrees, packages and downloads after each build.')
+    parser.add_argument('--keep-going', action='store_true', help='Continue with the other packages when one fails.')
     parser.add_argument('--vcpkg-root', metavar='ROOT', type=Path, default=ROOT / 'vcpkg', help='The vcpkg repository.')
-    parser.add_argument('--qt5', action='store_true', help='Build with Qt 5')
     parser.add_argument('--install-root', metavar='ROOT', type=Path, default=ROOT / 'vcpkg' / 'installed', help="The install root for vcpkg.")
     parser.add_argument('--manifest-root', metavar='ROOT', type=Path, default=ROOT / 'vcpkg', help="The directory containing Mixxx's vcpkg.json.")
     parser.add_argument('--graph', action=argparse.BooleanOptionalAction, default=False, help='Output the dependency graph.')
@@ -46,6 +47,9 @@ def main():
 
     print(f'Host triplet:   {host}')
     print(f'Target triplet: {target}')
+
+    if is_ios_cross(target):
+        os.environ.update(ios_cross_env())
 
     vcpkg = vcpkg_root / 'vcpkg'
     vcpkg_flags = [
@@ -84,7 +88,7 @@ def main():
             '--recurse',
             *(['--dry-run'] if args.dry_run else []),
             *(['--clean-after-build'] if args.clean_after_build else []),
-            *(['--x-no-default-features', '--x-feature', 'qt5'] if args.qt5 else []),
+            *(['--keep-going'] if args.keep_going else []),
         ]
         subprocess.run([str(vcpkg), 'install', *vcpkg_flags, *install_flags], check=True, cwd=manifest_root)
 

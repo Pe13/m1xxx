@@ -1,0 +1,98 @@
+#!/bin/bash
+# Sets up .ios-cross, the toolchain that lets a host without Xcode (e.g. Linux)
+# build for iOS: an iPhoneOS SDK and wrappers around an existing clang and an
+# existing cctools-port. Nothing outside of .ios-cross is written.
+#
+# The scripts use .ios-cross on every host other than macOS. Rerun this script to
+# switch to another SDK or compiler.
+
+set -e
+cd "$(dirname "$0")/.."
+
+SDK_VERSION=27.3
+SDK_SHA256=9fc238e579d82ed826750933a087374ded4753c15fa98039d50371d1fe6058e3
+DEPLOYMENT_TARGET=16.0
+
+usage() {
+  cat <<EOF
+Usage: $0 --clang <path> --cctools <prefix> [--sdk <path>]
+
+  --clang    A clang with Apple's compiler-rt for iOS (libclang_rt.ios.a) in its
+             resource directory, e.g. from a swift.org toolchain.
+             Default: \$IOS_CROSS_CLANG
+  --cctools  The path and prefix of the cctools-port tools, for example
+             /opt/cctools/bin/aarch64-apple-darwin- for .../aarch64-apple-darwin-ld.
+             Default: \$IOS_CROSS_CCTOOLS
+  --sdk      An iPhoneOS.sdk. Default: iOS $SDK_VERSION is downloaded.
+EOF
+  exit 1
+}
+
+clang=$IOS_CROSS_CLANG
+cctools=$IOS_CROSS_CCTOOLS
+sdk=
+while [ $# -gt 0 ]; do
+  [ $# -ge 2 ] || usage
+  case "$1" in
+    --clang) clang=$2 ;;
+    --cctools) cctools=$2 ;;
+    --sdk) sdk=$2 ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+[ -n "$clang" ] && [ -n "$cctools" ] || usage
+[ -x "$clang" ] || { echo "No such compiler: $clang" >&2; exit 1; }
+[ -x "${cctools}ld" ] || { echo "No such linker: ${cctools}ld" >&2; exit 1; }
+
+root=$PWD/.ios-cross
+mkdir -p "$root/bin"
+
+if [ -z "$sdk" ]; then
+  sdk=$root/iPhoneOS$SDK_VERSION.sdk
+  if [ ! -d "$sdk" ]; then
+    echo "==> Downloading the iOS $SDK_VERSION SDK..."
+    tmp=$(mktemp -d "$root/download.XXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+    curl -fL --retry 3 -o "$tmp/sdk.zip" \
+      "https://github.com/xybp888/iOS-SDKs/releases/download/iOS$SDK_VERSION-SDKs/iPhoneOS$SDK_VERSION.sdk.zip"
+    echo "$SDK_SHA256  $tmp/sdk.zip" | sha256sum -c -
+    unzip -q "$tmp/sdk.zip" -d "$tmp"
+    mv "$tmp/iPhoneOS$SDK_VERSION.sdk" "$sdk"
+  fi
+fi
+[ -f "$sdk/SDKSettings.json" ] || { echo "Not an SDK: $sdk" >&2; exit 1; }
+ln -sfn "$(readlink -f "$sdk")" "$root/iPhoneOS.sdk"
+
+echo "==> Creating the tools in $root/bin..."
+for tool in ar codesign_allocate install_name_tool ld libtool lipo nm otool ranlib strip; do
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$cctools$tool" > "$root/bin/$tool"
+  chmod +x "$root/bin/$tool"
+done
+# The target and the SDK are only defaults for build systems that drop the flags
+# they are given, those on the command line win.
+clang_dir=$(cd "$(dirname "$clang")" && pwd)
+for tool in clang clang++; do
+  cat > "$root/bin/$tool" <<EOF
+#!/bin/sh
+exec "$clang_dir/$tool" -target arm64-apple-ios$DEPLOYMENT_TARGET -isysroot "$root/iPhoneOS.sdk" \\
+  --ld-path="$root/bin/ld" -Wno-unused-command-line-argument "\$@"
+EOF
+  chmod +x "$root/bin/$tool"
+done
+
+echo "==> Checking that the toolchain can link..."
+test_dir=$(mktemp -d "$root/test.XXXXXX")
+cat > "$test_dir/test.mm" <<'EOF'
+#import <UIKit/UIKit.h>
+#include <iostream>
+int main() {
+    // Needs compiler-rt
+    if (@available(iOS 99, *)) {
+        std::cout << UIDevice.currentDevice.name.UTF8String;
+    }
+}
+EOF
+"$root/bin/clang++" "$test_dir/test.mm" -framework UIKit -framework Foundation -o "$test_dir/test"
+rm -r "$test_dir"
+echo "==> Done"

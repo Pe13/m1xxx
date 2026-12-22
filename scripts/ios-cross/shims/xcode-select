@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stand-in for Apple's xcode-select, see xcrun.
+case "$1" in
+  -p|--print-path) echo "$(cd "$(dirname "$0")/../../.." && pwd)/.ios-cross" ;;
+  -v|--version) echo "xcode-select version 0 (m1xxx iOS cross toolchain)" ;;
+  *) echo "xcode-select: unsupported arguments: $*" >&2; exit 1 ;;
+esac

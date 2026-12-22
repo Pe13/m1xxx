@@ -3,4 +3,5 @@
 cd "$(dirname $0)/.."
 set -e
 
-(cd mixxx && cmake --build build --target mixxx)
+# Xcode picks the configuration when building, the other generators ignore it
+(cd mixxx && cmake --build build --target mixxx --config "${BUILD_TYPE:-RelWithDebInfo}")

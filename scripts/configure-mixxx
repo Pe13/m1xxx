@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 
+from helpers.ios_cross import TOOLCHAIN_FILE, ios_cross_env, is_ios_cross
 from helpers.triplet import platform_triplet
 
 from pathlib import Path
@@ -22,7 +23,6 @@ def main():
     parser.add_argument('--dry-run', action='store_true', help='Do not actually configure.')
     parser.add_argument('--vcpkg-root', metavar='ROOT', type=Path, default=ROOT / 'vcpkg', help='The vcpkg repository.')
     parser.add_argument('--mixxx-root', metavar='ROOT', type=Path, default=ROOT / 'mixxx', help='The mixxx repository.')
-    parser.add_argument('--qt5', action='store_true', help='Build with Qt 5')
     parser.add_argument('extra_cmake_args', nargs='*', help='Extra arguments to the cmake invocation.')
 
     args = parser.parse_args()
@@ -31,7 +31,6 @@ def main():
     target = args.target
     vcpkg_root = args.vcpkg_root
     mixxx_root = args.mixxx_root
-    qt5 = args.qt5
     extra_cmake_args = args.extra_cmake_args
 
     if not target:
@@ -39,7 +38,8 @@ def main():
         sys.exit(1)
 
     ios = '-ios' in target
-    generator = args.generator or ('Xcode' if ios else 'Ninja')
+    ios_cross = is_ios_cross(target)
+    generator = args.generator or ('Xcode' if ios and not ios_cross else 'Ninja')
 
     print(f'Target triplet: {target}')
 
@@ -48,18 +48,24 @@ def main():
         '-G', generator,
         '-B', str(mixxx_root / 'build'),
         '-D', f'CMAKE_BUILD_TYPE={build_type}',
-        '-D', f"QT6={'OFF' if qt5 else 'ON'}",
         *([
-            '-D', 'RUBBERBAND=OFF',
             '-D', 'QTKEYCHAIN=OFF',
             '-D', 'BATTERY=OFF',
             '-D', 'HID=OFF',
+            '-D', 'QML=OFF',
+            '-D', 'BUILD_TESTING=OFF',
+            '-D', 'BUILD_BENCH=OFF',
+            '-D', 'CMAKE_OSX_DEPLOYMENT_TARGET=16.0',
         ] if ios else []),
+        *([
+            '-D', f'VCPKG_CHAINLOAD_TOOLCHAIN_FILE={TOOLCHAIN_FILE}',
+        ] if ios_cross else []),
         *extra_cmake_args,
     ]
     cmake_env = {
         'MIXXX_VCPKG_ROOT': str(vcpkg_root),
         'VCPKG_DEFAULT_TRIPLET': target,
+        **(ios_cross_env() if ios_cross else {}),
     }
 
     if dry_run:
@@ -76,7 +82,8 @@ def main():
             env={
                 **os.environ,
                 **cmake_env,
-            }
+            },
+            check=True,
         )
 
 if __name__ == '__main__':

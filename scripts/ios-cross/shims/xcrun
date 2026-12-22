@@ -1,0 +1,35 @@
+#!/bin/sh
+# Stand-in for Apple's xcrun when cross-compiling for iOS on a host without
+# Xcode. Answers the queries that build systems make, from the toolchain that
+# scripts/setup-ios-cross created.
+root=$(cd "$(dirname "$0")/../../.." && pwd)/.ios-cross
+action=run
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -sdk|--sdk|-toolchain|--toolchain)
+      case "$1$2" in
+        *sdkmacosx*|*sdkiphonesimulator*) echo "xcrun: error: SDK \"$2\" cannot be located" >&2; exit 1 ;;
+      esac
+      shift 2 ;;
+    -show-sdk-path|--show-sdk-path) action=path; shift ;;
+    -show-sdk-version|--show-sdk-version) action=version; shift ;;
+    -show-sdk-build-version|--show-sdk-build-version) action=build; shift ;;
+    -f|-find|--find) action=find; shift ;;
+    -r|-run|--run|-l|-log|--log|-v|-verbose|--verbose|-n|-no-cache|--no-cache) shift ;;
+    *) break ;;
+  esac
+done
+case "$action" in
+  path) readlink -f "$root/iPhoneOS.sdk" ;;
+  version) sed -n 's/.*"CanonicalName" *: *"iphoneos\([0-9.]*\)".*/\1/p' "$root/iPhoneOS.sdk/SDKSettings.json" ;;
+  build) sed -n '/ProductBuildVersion/{n;s/.*<string>\(.*\)<.*/\1/p;}' "$root/iPhoneOS.sdk/System/Library/CoreServices/SystemVersion.plist" 2>/dev/null ;;
+  find|run)
+    tool=${1:?xcrun: no tool given}; shift
+    case "$tool" in cc) tool=clang ;; c++|g++) tool=clang++ ;; esac
+    if [ ! -x "$root/bin/$tool" ]; then
+      echo "xcrun: error: unable to find utility \"$tool\", it is not part of the iOS cross toolchain" >&2
+      exit 72
+    fi
+    [ "$action" = find ] && { echo "$root/bin/$tool"; exit 0; }
+    exec "$root/bin/$tool" "$@" ;;
+esac
