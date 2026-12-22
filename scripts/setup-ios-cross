@@ -17,7 +17,7 @@ usage() {
   cat <<EOF
 Usage: $0 --clang <path> --cctools <prefix> [--sdk <path>]
 
-  --clang    A clang with Apple's compiler-rt for iOS (libclang_rt.ios.a) in its
+  --clang    A clang with llvm-ar next to it and Apple's compiler-rt for iOS (libclang_rt.ios.a) in its
              resource directory, e.g. from a swift.org toolchain.
              Default: \$IOS_CROSS_CLANG
   --cctools  The path and prefix of the cctools-port tools, for example
@@ -65,13 +65,20 @@ fi
 ln -sfn "$(readlink -f "$sdk")" "$root/iPhoneOS.sdk"
 
 echo "==> Creating the tools in $root/bin..."
-for tool in ar codesign_allocate install_name_tool ld libtool lipo nm otool ranlib strip; do
+for tool in codesign_allocate install_name_tool ld libtool lipo nm otool strip; do
   printf '#!/bin/sh\nexec "%s" "$@"\n' "$cctools$tool" > "$root/bin/$tool"
+  chmod +x "$root/bin/$tool"
+done
+# LLVM's ar rather than the one from cctools, because with the latter Meson runs the
+# ranlib of the host, which breaks Mach-O archives.
+clang_dir=$(cd "$(dirname "$clang")" && pwd)
+for tool in ar ranlib; do
+  [ -x "$clang_dir/llvm-$tool" ] || { echo "There is no llvm-$tool next to $clang" >&2; exit 1; }
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$clang_dir/llvm-$tool" > "$root/bin/$tool"
   chmod +x "$root/bin/$tool"
 done
 # The target and the SDK are only defaults for build systems that drop the flags
 # they are given, those on the command line win.
-clang_dir=$(cd "$(dirname "$clang")" && pwd)
 for tool in clang clang++; do
   cat > "$root/bin/$tool" <<EOF
 #!/bin/sh
