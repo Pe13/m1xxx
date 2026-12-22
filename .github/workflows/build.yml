@@ -14,7 +14,8 @@ env:
   VCPKG_ROOT: '${{ github.workspace }}/vcpkg'
   MIXXX_ROOT: '${{ github.workspace }}/mixxx'
   SCRIPTS_ROOT: '${{ github.workspace }}/scripts'
-  XCODE_ROOT: /Applications/Xcode_15.2.app
+  # Built packages, so that a run does not start over when a later step fails
+  VCPKG_BINARY_SOURCES: 'clear;files,${{ github.workspace }}/vcpkg-cache,readwrite'
 
 jobs:
   build:
@@ -22,7 +23,7 @@ jobs:
       matrix:
         include:
         - name: iOS (arm64)
-          os: macos-14
+          os: macos-26
           suffix: ''
           triplet: arm64-ios-release
           host_triplet: arm64-osx-release
@@ -127,7 +128,6 @@ jobs:
       if: runner.os == 'macOS'
       run: |
         ${{ env.SCRIPTS_ROOT }}/install-macos-deps
-        sudo xcode-select -s "${{ env.XCODE_ROOT }}"
         echo "==> Build environment"
         xcode-select -p
         xcrun --show-sdk-version
@@ -137,20 +137,22 @@ jobs:
     - name: Bootstrap vcpkg
       run: ${{ env.SCRIPTS_ROOT }}/bootstrap-vcpkg
     - name: Set up vcpkg cache
-      uses: actions/cache@v4
+      uses: actions/cache/restore@v4
       with:
-        path: ${{ env.VCPKG_ROOT }}/installed
-        # TODO: Include hashed list of installed packages in key?
-        key: vcpkg-installed-${{ matrix.os }}-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ env.vcpkg_commit }}-${{ github.ref }}-${{ github.run_number }}
+        path: ${{ github.workspace }}/vcpkg-cache
+        key: vcpkg-cache-${{ matrix.os }}-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ env.vcpkg_commit }}-${{ github.run_id }}-${{ github.run_attempt }}
+        # vcpkg only uses the packages that still match
         restore-keys: |
-          vcpkg-installed-${{ matrix.os }}-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ env.vcpkg_commit }}-${{ github.ref }}-
-          vcpkg-installed-${{ matrix.os }}-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ env.vcpkg_commit }}-
+          vcpkg-cache-${{ matrix.os }}-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ env.vcpkg_commit }}-
+          vcpkg-cache-${{ matrix.os }}-${{ env.VCPKG_DEFAULT_TRIPLET }}-
     - name: Check disk space
       run: df -h
     - name: Output vcpkg dependency graph
       run: ${{ env.SCRIPTS_ROOT }}/install-vcpkg-deps --graph --no-install --no-remove
     - name: Install vcpkg packages
-      run: ${{ env.SCRIPTS_ROOT }}/install-vcpkg-deps --clean-after-build
+      # Leaves time to save the cache before the job limit of 6 hours
+      timeout-minutes: 320
+      run: mkdir -p "$GITHUB_WORKSPACE/vcpkg-cache" && ${{ env.SCRIPTS_ROOT }}/install-vcpkg-deps --clean-after-build --keep-going
     - name: Upload vcpkg build logs
       if: always()
       uses: actions/upload-artifact@v4
@@ -158,11 +160,12 @@ jobs:
         name: 'vcpkg-buildlogs-${{ matrix.triplet }}'
         path: ${{ env.VCPKG_ROOT }}/buildtrees/**/*.log
     - name: Save vcpkg cache
+      if: always()
       uses: actions/cache/save@v4
       with:
         # TODO: Share the key and the path with the previous step
-        path: ${{ env.VCPKG_ROOT }}/installed
-        key: vcpkg-installed-${{ matrix.os }}-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ env.vcpkg_commit }}-${{ github.ref }}-${{ github.run_number }}
+        path: ${{ github.workspace }}/vcpkg-cache
+        key: vcpkg-cache-${{ matrix.os }}-${{ env.VCPKG_DEFAULT_TRIPLET }}-${{ env.vcpkg_commit }}-${{ github.run_id }}-${{ github.run_attempt }}
     
     # Export dependency archive to artifacts
 
@@ -215,6 +218,15 @@ jobs:
         # TODO: Share the key with the setup step
         path: ${{ matrix.ccache_path }}
         key: ccache-${{ matrix.triplet }}-${{ env.mixxx_commit }}-${{ github.ref }}-${{ github.run_number }}
+    - name: Package Mixxx as an unsigned IPA
+      if: contains(matrix.triplet, '-ios')
+      run: ${{ env.SCRIPTS_ROOT }}/package-ios
+    - name: Upload the unsigned IPA
+      if: contains(matrix.triplet, '-ios')
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ env.ARTIFACT_BASE_NAME }}
+        path: build/Mixxx.ipa
     - name: Package Mixxx
       if: matrix.package_extension && matrix.cpack_generator
       run: cpack -G ${{ matrix.cpack_generator }} -V && mv *.${{ matrix.package_extension }} "mixxx-${{ env.mixxx_version }}-${{ matrix.triplet }}${{ matrix.suffix }}.${{ matrix.package_extension }}"

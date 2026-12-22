@@ -1,0 +1,27 @@
+#!/bin/bash
+# Packages the iOS build of Mixxx as an unsigned IPA, build/Mixxx.ipa. It has to
+# be signed before it can be installed or submitted to the App Store.
+
+set -e
+cd "$(dirname "$0")/.."
+
+app=
+# Ninja puts the app in the build directory, Xcode in one per configuration
+for candidate in mixxx/build/Mixxx.app mixxx/build/*-iphoneos/Mixxx.app; do
+  if [ -f "$candidate/Mixxx" ] && { [ -z "$app" ] || [ "$candidate/Mixxx" -nt "$app/Mixxx" ]; }; then
+    app=$candidate
+  fi
+done
+if [ -z "$app" ]; then
+  echo "There is no iOS app in mixxx/build, please run scripts/build-mixxx first!" >&2
+  exit 1
+fi
+
+mkdir -p build
+staging=$(mktemp -d build/ipa.XXXXXX)
+trap 'rm -rf "$staging"' EXIT
+mkdir "$staging/Payload"
+cp -a "$app" "$staging/Payload/"
+rm -f build/Mixxx.ipa
+(cd "$staging" && zip -qry ../Mixxx.ipa Payload)
+echo "==> Packaged $app as $PWD/build/Mixxx.ipa"
